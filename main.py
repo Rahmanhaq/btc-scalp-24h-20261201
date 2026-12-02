@@ -30,7 +30,8 @@ rare and exits are wide. max_slippage_bps is 100 on every order.
 Leg state (kind / entry_cost / peak / held) is cleared only when the
 account shows no position: a sell the harness rejects leaves the leg
 intact, so the exit is simply retried on the next bar while its
-condition still holds.
+condition still holds. The 15-bar cooldown likewise starts only when
+a held position actually closes, never on a buy the harness rejected.
 """
 
 import os
@@ -67,6 +68,7 @@ cooldown = 0          # bars left before a new entry is allowed
 kind = None           # "dip" | "rider" | None
 peak = 0              # highest close since entry (same units as closes)
 entry_cost = 0        # micro-USDC spent on the current position
+had_pos = False       # whether the previous batch showed a position
 
 
 def _at_least(now, then, bps):
@@ -80,7 +82,7 @@ def _at_most(now, then, bps):
 
 
 def on_batch(state, batch):
-    global held, cooldown, kind, peak, entry_cost
+    global held, cooldown, kind, peak, entry_cost, had_pos
     bar = state.latest.get(SYMBOL)
     if bar is not None:
         closes.append(int(bar["c"]))
@@ -88,13 +90,17 @@ def on_batch(state, batch):
         return []
     pos = state.positions.get(SYMBOL)
     if pos is None:
-        if kind is not None:
-            # The position just closed (our sell filled): pace the next entry.
+        if had_pos:
+            # A held position just closed (our sell filled): pace the
+            # next entry. A buy the harness rejected sets kind without
+            # ever holding, so it must not start a cooldown here.
             cooldown = COOLDOWN_BARS
+        had_pos = False
         kind = None
         entry_cost = 0
         held = 0
     else:
+        had_pos = True
         held += 1
         c = closes[-1]
         if c > peak:
